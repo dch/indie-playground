@@ -9,6 +9,13 @@ defmodule KvBucket do
   end
 
   @doc """
+  Start a KvBucket instance
+  """
+
+  def start(opts \\ []) do
+    start_link(opts)
+  end
+  @doc """
   Returns a value from the bucket via key.
   """
   def get(bucket, key) do
@@ -18,10 +25,10 @@ defmodule KvBucket do
   @doc """
   Puts the value for the given key into the bucket
 
-  Returns the bucket
+  Returns the bucket (pid), immediately
   """
   def put(bucket, key, value) do
-    GenServer.call(bucket, {:put, key, value})
+    GenServer.cast(bucket, {:put, key, value})
     bucket
   end
 
@@ -33,7 +40,7 @@ defmodule KvBucket do
   # ideally i'd like to return both the value deleted and the bucket so i can keep piping, but not sure if i can do that
   # this also removes the need of the pop
   def delete(bucket, key) do
-    GenServer.call(bucket, {:delete, key})
+    GenServer.cast(bucket, {:delete, key})
     bucket
   end
 
@@ -57,12 +64,26 @@ defmodule KvBucket do
   end
 
   @impl true
-  def handle_call({:put, key, value}, _from, state) do
+  def handle_cast({:put, key, value}, state) do
     state = put_in(state.bucket[key], value)
     broadcast(state, {:put, key, value})
-    {:reply, :ok, state}
+    {:noreply, state}
   end
 
+  def handle_cast({:delete, key}, state) do
+    {_value, state} = pop_in(state.bucket[key])
+    broadcast(state, {:delete, key})
+    {:noreply, state}
+  end
+  @impl true
+  def handle_cast({:subscribe, pid}, state) do
+    Process.monitor(pid)
+    state = update_in(state.subscribers, &MapSet.put(&1, pid))
+    {:noreply, state}
+  end
+
+
+  @impl true
   def handle_call({:get, key}, _from, state) do
     {:reply, Kv.get(state.bucket, key), state}
   end
@@ -84,13 +105,6 @@ defmodule KvBucket do
   """
   def subscribe(bucket) do
     GenServer.cast(bucket, {:subscribe, self()})
-  end
-
-  @impl true
-  def handle_cast({:subscribe, pid}, state) do
-    Process.monitor(pid)
-    state = update_in(state.subscribers, &MapSet.put(&1, pid))
-    {:noreply, state}
   end
 
   @impl true
